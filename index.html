@@ -50,7 +50,24 @@ input,textarea,select{background:#ffffffb3}
 <script>
 // Apna Apps Script web app URL yahan paste karein (/exec wala)
 const API_URL = 'https://script.google.com/macros/s/AKfycbxstWb8DoYCGyQQxSKPhvyHeAvVPm52Qd3B5RU7QAHj4QLS4oZNQOM1fnkiePeN23P7qw/exec';
+const AI_API_URL = 'https://script.google.com/macros/s/AKfycbyeKU9I5c1GONX_1sAw92-Nn4mojJOBHKu5vUmQcVSM_NUNfVX_HT6OJv1-vUkB1ejeZw/exec';
 
+let aiToken = sessionStorage.getItem('ss_ai_token') || '';
+
+async function aiApi(action, data = {}, useToken = true) {
+  const r = await fetch(AI_API_URL, {
+    method: 'POST',
+    headers: {'Content-Type': 'text/plain;charset=utf-8'},
+    body: JSON.stringify({
+      action,
+      data,
+      token: useToken ? aiToken : ''
+    })
+  });
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error || 'AI request failed');
+  return j.data;
+}
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 // Background bubbles
@@ -129,7 +146,11 @@ function forgotPage() {
 /* ---------- Dashboard ---------- */
 function dashboard() {
   $('#view').innerHTML = '<div class="menu" id="menu"></div><div id="box"></div>';
-  const items = [['Add Product', () => productForm()], ['Manage Products', products]];
+  const items = [
+  ['Add Product', () => productForm()],
+  ['Manage Products', products],
+  ['ShopSagar AI', aiHome]
+];
   if (role === 'main') items.push(['Categories', categories], ['Banners', banners], ['Settings', social], ['Admin Accounts', admins], ['Change Password', passwordPage]);
   items.push(['Logout', async () => { await call('logout'); logout(); }]);
   links($('#menu'), items);
@@ -312,6 +333,238 @@ function passwordPage() {
   form($('#box'), 'Change Password', field('current', 'Current password', 'password') + field('password', 'New password (10+)', 'password') + field('confirm', 'Confirm new password', 'password'),
     async d => { await call('changePassword', d); alert('Password changed. Dobara login karein.'); logout(); });
 }
+
+/* ================= SHOP SAGAR AI ================= */
+
+function aiHome() {
+  const box = $('#box');
+  box.innerHTML = `
+    <div class="box">
+      <h2>✨ ShopSagar AI</h2>
+      <p>AI Product Assistant</p>
+      <p style="margin:10px 0">AI का अलग पासवर्ड डालकर Login करें।</p>
+      <form id="aiLoginForm">
+        <label>AI Password
+          <input name="password" type="password" required>
+        </label>
+        <button class="btn full">AI Login</button>
+      </form>
+    </div>`;
+  $('#aiLoginForm').onsubmit = e => {
+    e.preventDefault();
+    run(e.submitter, async () => {
+      const password = e.target.password.value;
+      const result = await aiApi('aiLogin', {password}, false);
+      aiToken = result.token;
+      sessionStorage.setItem('ss_ai_token', aiToken);
+      aiDashboard();
+    });
+  };
+}
+
+function aiDashboard() {
+  const box = $('#box');
+  box.innerHTML = `
+    <div class="box">
+      <h2>✨ ShopSagar AI Dashboard</h2>
+      <button class="btn full" id="aiNew">＋ Create Product with AI</button>
+      <button class="btn full" id="aiEdit">✏️ Edit Existing Product with AI</button>
+      <button class="btn full" id="aiCats">📂 Manage AI Categories</button>
+      <button class="btn alt full" id="aiLogout">AI Logout</button>
+    </div>`;
+  $('#aiNew').onclick = aiNewProduct;
+  $('#aiEdit').onclick = aiEditProductPage;
+  $('#aiCats').onclick = aiCategoryPage;
+  $('#aiLogout').onclick = () => {
+    aiToken = '';
+    sessionStorage.removeItem('ss_ai_token');
+    aiHome();
+  };
+}
+
+function aiReadFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({
+      base64: String(reader.result).split(',')[1],
+      mimeType: file.type
+    });
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function aiNewProduct() {
+  const box = $('#box');
+  box.innerHTML = `
+    <div class="box">
+      <h2>AI Product Creator</h2>
+      <p>Product की 1 से 6 photos चुनें।</p>
+      <input id="aiImages" type="file" accept="image/jpeg,image/png,image/webp" multiple>
+      <label style="margin-top:12px">AI को क्या निर्देश देना है?
+        <textarea id="aiInstruction" rows="3" placeholder="Example: Premium men's shirt and pant combo. Write attractive product details."></textarea>
+      </label>
+      <button class="btn full" id="aiGenerate">Generate with AI</button>
+      <div id="aiResult"></div>
+    </div>`;
+  $('#aiGenerate').onclick = e => run(e.target, async () => {
+    const files = [...$('#aiImages').files];
+    if (!files.length) throw new Error('पहले product photos चुनें।');
+    if (files.length > 6) throw new Error('Maximum 6 photos चुन सकते हैं।');
+    for (const file of files) {
+      if (!['image/jpeg','image/png','image/webp'].includes(file.type))
+        throw new Error('JPG, PNG या WEBP image ही चुनें।');
+      if (file.size > 4 * 1024 * 1024)
+        throw new Error('हर image 4 MB से छोटी होनी चाहिए।');
+    }
+
+    const images = await Promise.all(files.map(aiReadFile));
+    const categories = await aiApi('aiGetCategories');
+    const result = await aiApi('aiAnalyzeProduct', {
+      instructions: $('#aiInstruction').value,
+      images,
+      categories
+    });
+    aiProductPreview(result, files[0]);
+  });
+}
+
+function aiProductPreview(p, mainFile) {
+  const box = $('#aiResult');
+  const details = Array.isArray(p.details) ? p.details : [];
+  const keywords = Array.isArray(p.keywords) ? p.keywords : [];
+  box.innerHTML = `
+    <hr style="margin:18px 0">
+    <h3>AI Product Preview</h3>
+    <form id="aiProductForm">
+      <label>Product Name<input name="name" required value="${esc(p.name)}"></label>
+      <label>Details (comma separated)
+        <textarea name="details" rows="3">${esc(details.join(', '))}</textarea>
+      </label>
+      <label>Description
+        <textarea name="description" rows="5">${esc(p.description)}</textarea>
+      </label>
+      <label>Category<input name="category" required value="${esc(p.category)}"></label>
+      <label>Keywords (comma separated)
+        <textarea name="keywords" rows="3">${esc(keywords.join(', '))}</textarea>
+      </label>
+      <label>Original Price<input name="price" type="number" min="1" step="0.01" required></label>
+      <label>Sale Price<input name="salePrice" type="number" min="1" step="0.01" required></label>
+      <label>Affiliate Link<input name="url" type="url" required></label>
+      <label><input type="checkbox" name="active" checked> Active</label>
+      <button class="btn full">Publish Product</button>
+    </form>`;
+  $('#aiProductForm').onsubmit = e => {
+    e.preventDefault();
+    run(e.submitter, async () => {
+      const f = e.target;
+      const d = Object.fromEntries(new FormData(f));
+      const price = Number(d.price), salePrice = Number(d.salePrice);
+      if (salePrice > price) throw new Error('Sale price original price से ज्यादा नहीं हो सकती।');
+
+      const image = await uploadFile(mainFile, false);
+      const product = {
+        id: '',
+        name: d.name.trim(),
+        image,
+        details: d.details.split(',').map(x => x.trim()).filter(Boolean),
+        description: d.description,
+        price,
+        salePrice,
+        category: d.category.trim(),
+        keywords: d.keywords.split(',').map(x => x.trim()).filter(Boolean),
+        url: d.url,
+        active: f.elements.active.checked,
+        banner: false
+      };
+      await aiApi('aiSaveProduct', {product});
+      alert('Product successfully published!');
+      await products();
+    });
+  };
+}
+
+async function aiEditProductPage() {
+  const all = await call('listProducts');
+  const box = $('#box');
+  box.innerHTML = `
+    <div class="box">
+      <h2>AI Edit Product</h2>
+      <label>Select Product
+        <select id="aiSelect">
+          ${all.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}
+        </select>
+      </label>
+      <label>What should AI change?
+        <textarea id="aiEditInstruction" rows="3" placeholder="Example: Make the description shorter and more premium."></textarea>
+      </label>
+      <button class="btn full" id="aiEditGenerate">Generate Changes</button>
+      <div id="aiEditResult"></div>
+    </div>`;
+  $('#aiEditGenerate').onclick = e => run(e.target, async () => {
+    const p = all.find(x => String(x.id) === $('#aiSelect').value);
+    if (!p) throw new Error('Product नहीं मिला।');
+    const result = await aiApi('aiEditProduct', {
+      product: p,
+      instruction: $('#aiEditInstruction').value
+    });
+    const r = $('#aiEditResult');
+    r.innerHTML = `
+      <h3>Review AI Changes</h3>
+      <form id="aiEditForm">
+        <label>Name<input name="name" value="${esc(result.name)}" required></label>
+        <label>Details<textarea name="details">${esc((result.details || []).join(', '))}</textarea></label>
+        <label>Description<textarea name="description">${esc(result.description)}</textarea></label>
+        <label>Category<input name="category" value="${esc(result.category)}"></label>
+        <label>Keywords<textarea name="keywords">${esc((result.keywords || []).join(', '))}</textarea></label>
+        <button class="btn full">Save Changes</button>
+      </form>`;
+    $('#aiEditForm').onsubmit = ev => {
+      ev.preventDefault();
+      run(ev.submitter, async () => {
+        const d = Object.fromEntries(new FormData(ev.target));
+        const updated = {
+          ...p,
+          name: d.name,
+          details: d.details.split(',').map(x => x.trim()).filter(Boolean),
+          description: d.description,
+          category: d.category,
+          keywords: d.keywords.split(',').map(x => x.trim()).filter(Boolean)
+        };
+        await aiApi('aiSaveProduct', {product: updated});
+        alert('Product updated!');
+        await products();
+      });
+    };
+  });
+}
+
+async function aiCategoryPage() {
+  const box = $('#box');
+  const draw = async () => {
+    const cats = await aiApi('aiGetCategories');
+    box.innerHTML = `
+      <div class="box">
+        <h2>AI Categories</h2>
+        <form id="aiCatForm">
+          <label>New Category<input name="name" required></label>
+          <button class="btn full">＋ Add Category</button>
+        </form>
+        <hr style="margin:15px 0">
+        ${cats.map(c => `<div class="box">${esc(c.name || c)}</div>`).join('')}
+      </div>`;
+    $('#aiCatForm').onsubmit = e => {
+      e.preventDefault();
+      run(e.submitter, async () => {
+        await aiApi('aiAddCategory', {name: e.target.name.value.trim()});
+        await draw();
+      });
+    };
+  };
+  await draw();
+}
+
+/* =============== END SHOP SAGAR AI =============== */
 
 // Account OFF hote hi friend bahar: har 15 second me check
 setInterval(() => { if (token) call('me').catch(() => {}); }, 15000);
